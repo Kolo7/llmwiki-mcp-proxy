@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llmwiki-mcp-proxy"
+version = "0.1.0"
+description = "A localhost Streamable HTTP MCP router for llmwiki workspaces"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anyio>=4.9,<5",
+    "httpx>=0.28,<0.29",
+    "httpx-sse>=0.4,<0.5",
+    "mcp==1.30.0",
+    "PyYAML>=6,<7",
+    "starlette>=0.40,<2",
+    "uvicorn>=0.34,<1",
+]
+
+[project.scripts]
+llmwiki-mcp-proxy = "llmwiki_mcp_proxy.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["llmwiki_mcp_proxy*"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]

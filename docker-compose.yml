@@ -1,0 +1,53 @@
+x-llmwiki: &llmwiki
+  image: ${LLMWIKI_IMAGE:-llmwiki:local}
+  pull_policy: never
+  restart: unless-stopped
+  # The bundled health check assumes the internal Web port is 3000.
+  healthcheck:
+    interval: 5s
+    start_period: 15s
+
+services:
+  ai-danmaku:
+    <<: *llmwiki
+    # Upstream Next.js binds inside its private container. Publish only on the
+    # host loopback and use the slug as the container's workspace directory name.
+    ports: ["127.0.0.1:${LLMWIKI_FIRST_PORT:-3000}:3000"]
+    environment:
+      WORKSPACE_PATH: /workspaces/ai-danmaku
+      APP_URL: http://localhost:${LLMWIKI_FIRST_PORT:-3000}
+    volumes:
+      - ai-danmaku:/workspaces/ai-danmaku
+    networks: [ai-danmaku]
+
+  tianhe:
+    <<: *llmwiki
+    ports: ["127.0.0.1:${LLMWIKI_SECOND_PORT:-3001}:3000"]
+    environment:
+      WORKSPACE_PATH: /workspaces/tianhe
+      APP_URL: http://localhost:${LLMWIKI_SECOND_PORT:-3001}
+    volumes:
+      - tianhe:/workspaces/tianhe
+    networks: [tianhe]
+
+  proxy:
+    build: .
+    network_mode: host
+    command: ["--config", "/app/backends.yaml"]
+    volumes:
+      - type: bind
+        source: ${LLMWIKI_PROXY_COMPOSE_CONFIG:-./config/backends.example.yaml}
+        target: /app/backends.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on: [ai-danmaku, tianhe]
+    restart: unless-stopped
+
+networks:
+  ai-danmaku:
+  tianhe:
+
+volumes:
+  ai-danmaku:
+  tianhe:

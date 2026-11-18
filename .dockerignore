@@ -1,0 +1,6 @@
+**
+!llmwiki_mcp_proxy/
+!llmwiki_mcp_proxy/*.py
+!pyproject.toml
+!uv.lock
+!README.md
