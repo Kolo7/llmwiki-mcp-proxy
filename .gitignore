@@ -1,0 +1,25 @@
+# 运行时配置（含本机端口，勿提交）
+config/backends.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.env
+
+# Node（若前端/工具链用到）
+node_modules/
+
+# 运行时数据 / 日志
+*.log
+data/
+.workspace/
+
+# Docker compose 生成物
+docker-compose.override.yml
+
+# macOS
+.DS_Store
