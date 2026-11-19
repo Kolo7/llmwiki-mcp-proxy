@@ -34,21 +34,23 @@ backends:
 - 每个 slug 必须与对应实例 `list_knowledge_bases` 报告的 slug 一致。只允许 ASCII 小写字母、数字、连字符。纯数字的 YAML 键和 `default_slug` 值需要加引号。中文项目名可写在 `description`。
 - 新增项目时，启动独立 llmwiki 实例，添加一个后端映射，然后重启代理。Agent 连接地址继续使用原来的 `/mcp`。
 
-## 用 Compose 启动双实例
+## 用 Compose 启动三实例 + 代理
 
 需要 Docker Compose 和本机已构建的 `llmwiki:local` 镜像。若镜像缺失，从 llmwiki 源码根目录运行 `docker build -f docker/local/Dockerfile -t llmwiki:local .`。可设置 `LLMWIKI_IMAGE` 使用其他本地镜像标签。
 
-在本仓库启动 Compose。
+先准备代理配置（含本机实际的 slug 与端口），再一键拉起全部服务：
 
 ```bash
-docker compose up --build -d --wait
+cp config/backends.example.yaml config/backends.yaml   # 已存在则跳过
+# 按实际实例修改 config/backends.yaml 的 slug 与端口
+docker compose up -d --build --wait
 ```
 
-Compose 用两个独立数据卷创建 `ai-danmaku` 和 `tianhe`，分别发布在宿主机 `127.0.0.1:3000` 和 `127.0.0.1:3001`。新卷以工作空间目录名初始化 slug。代理使用样例配置，监听 `127.0.0.1:3100`。
+Compose 纳管四个服务：三个 llmwiki 实例 `detective`、`tianhe`、`ai-danmaku`（分别发布在 `127.0.0.1:3000/3001/3002`）+ 代理（监听 `127.0.0.1:3100`）。三个实例复用本机已初始化好的数据目录（默认路径见 compose 里的 `LLMWIKI_DATA_*`，可用环境变量覆盖），因此各自的工作空间名与 wiki 内容保持不变；**首次在空目录上启动时，slug 由目录名初始化**，需与 `config/backends.yaml` 中的 slug 一致。
 
-代理容器通过 Docker host 网络访问这些回环端口。Linux 可直接使用，OrbStack 已实测通过，Docker Desktop 4.34 及以上需在设置中启用 host networking。使用其他 Docker 环境时，可用 `docker compose up -d ai-danmaku tianhe` 启动后端，再用上一节的命令启动本机代理。原版镜像的 Next.js 在各自的容器网络内监听 `0.0.0.0:3000`，宿主机发布仍限定在 `127.0.0.1`。[Docker host 网络文档](https://docs.docker.com/engine/network/drivers/host/)
+代理容器用 `network_mode: host` 访问上面三个回环端口。Linux 可直接使用，OrbStack 已实测通过，Docker Desktop 4.34 及以上需在设置中启用 host networking。若你的环境不支持 host 网络，可只启动后端（`docker compose up -d detective tianhe ai-danmaku`），再用「接入已有实例」一节在本机进程里跑代理。原版镜像的 Next.js 在容器内监听 `0.0.0.0:3000`，但宿主机发布仍严格限定在 `127.0.0.1`。[Docker host 网络文档](https://docs.docker.com/engine/network/drivers/host/)
 
-如已有实例占用 `3000` 或 `3001`，可用 `LLMWIKI_FIRST_PORT`、`LLMWIKI_SECOND_PORT` 调整端口，并用 `LLMWIKI_PROXY_COMPOSE_CONFIG=./config/backends.yaml` 选择匹配的代理配置。配置文件需要可被容器进程读取。用 `docker compose logs -f proxy` 查看会话与路由错误，用 `docker compose down` 停止服务并保留数据卷。
+端口由 `LLMWIKI_FIRST_PORT`、`LLMWIKI_SECOND_PORT`、`LLMWIKI_THIRD_PORT` 控制；代理配置可用 `LLMWIKI_PROXY_COMPOSE_CONFIG` 指定（需与端口匹配）。用 `docker compose logs -f proxy` 查看会话与路由错误，用 `docker compose down` 停止服务（数据目录保留）。
 
 ## WorkBuddy 验收
 
