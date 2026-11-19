@@ -1,5 +1,6 @@
-# 一条命令拉起「3 个 llmwiki 实例 + 路由代理」，全部只绑 127.0.0.1。
-#   docker compose up -d --wait
+# 本机实例生命周期控制台，所有宿主机端口只绑 127.0.0.1。
+# 首次准备种子实例：docker compose --profile bootstrap up -d --wait detective tianhe ai-danmaku
+# 启动/升级控制台：docker compose up -d --build --wait proxy
 # 数据目录复用本机已初始化好的三个目录（里面已存各自的 slug 与 wiki 内容），
 # 因此 detective / tianhe / ai-danmaku 三个工作空间名保持不变。
 # 可用环境变量覆盖镜像标签与数据目录路径；代理配置见 config/backends.yaml。
@@ -21,6 +22,7 @@ x-llmwiki: &llmwiki
 services:
   # 现有实例（原始真实数据），slug = detective
   detective:
+    profiles: [bootstrap]
     <<: *llmwiki
     container_name: llmwiki
     ports: ["127.0.0.1:${LLMWIKI_FIRST_PORT:-3000}:3000"]
@@ -29,6 +31,7 @@ services:
 
   # 天河 AI 小程序，slug = tianhe
   tianhe:
+    profiles: [bootstrap]
     <<: *llmwiki
     container_name: llmwiki-tianhe
     ports: ["127.0.0.1:${LLMWIKI_SECOND_PORT:-3001}:3000"]
@@ -37,6 +40,7 @@ services:
 
   # AI 智能弹幕，slug = ai-danmaku
   ai-danmaku:
+    profiles: [bootstrap]
     <<: *llmwiki
     container_name: llmwiki-aidanmaku
     ports: ["127.0.0.1:${LLMWIKI_THIRD_PORT:-3002}:3000"]
@@ -45,11 +49,17 @@ services:
 
   # 感知式路由代理：Agent 只连这一个 MCP 连接器（127.0.0.1:3100/mcp）。
   # 用 host 网络访问上面三个发布在宿主机回环的端口；若你的 Docker 环境
-  # 不支持 host 网络，改为 bridge 并把 config 里的后端 URL 换成服务名即可。
+  # 不支持 host 网络，请在宿主机运行代理（README 有说明）。
   proxy:
     build: .
     container_name: llmwiki-proxy
     network_mode: host
+    # Engine socket is local only. Root is needed for its Unix socket permissions.
+    user: "0:0"
+    environment:
+      LLMWIKI_LIFECYCLE_STATE_DIR: /app/state
+      LLMWIKI_LIFECYCLE_DATA_ROOT: ${LLMWIKI_INSTANCE_DATA_ROOT:-${PWD}/data/instances}
+      LLMWIKI_LIFECYCLE_LOCAL_DATA_ROOT: /managed-data
     command: ["--config", "/app/backends.yaml"]
     volumes:
       - type: bind
@@ -58,11 +68,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    depends_on:
-      detective:
-        condition: service_healthy
-      tianhe:
-        condition: service_healthy
-      ai-danmaku:
-        condition: service_healthy
+      - ./data/control:/app/state
+      - ${LLMWIKI_INSTANCE_DATA_ROOT:-${PWD}/data/instances}:/managed-data
+      - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped

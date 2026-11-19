@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -16,6 +17,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .backend import ACCEPT, SESSION_HEADER, Backend, BackendError
 from .config import Config
+from .lifecycle import (
+    Lifecycle,
+    LifecycleError,
+    MANAGEMENT_NAMES,
+    atomic_json,
+    management_tools,
+)
 
 logger = logging.getLogger(__name__)
 GUIDE_HEADING = "## Available Knowledge Bases"
@@ -43,6 +51,7 @@ class Router(FastMCP):
         self.catalog: dict[str, Tool] = {}
         self.catalog_source: str | None = None
         self.catalog_lock = asyncio.Lock()
+        self.lifecycle = Lifecycle(self) if config.lifecycle else None
         super().__init__(
             "LLM Wiki Router",
             host=config.host,
@@ -59,55 +68,103 @@ class Router(FastMCP):
             trust_env=False,
             follow_redirects=False,
         ) as client:
+            self.client = client
             self.backends = {
                 slug: Backend(entry, client)
                 for slug, entry in self.config.backends.items()
             }
-            await asyncio.gather(
-                *(self.workspace_line(backend) for backend in self.backends.values())
-            )
-            async with asyncio.TaskGroup() as tasks:
-                keepalives = [
-                    tasks.create_task(backend.keepalive())
-                    for backend in self.backends.values()
-                ]
+            try:
+                if self.lifecycle:
+                    await self.lifecycle.open()
+                    path = self.config.lifecycle.state_dir / "tools.json"
+                    if path.exists():
+                        self.catalog_source = "persisted"
+                        self.catalog = {
+                            t.name: t
+                            for t in (
+                                Tool.model_validate(value)
+                                for value in json.loads(path.read_text())
+                            )
+                        }
+                    await self.list_tools()
+                await asyncio.gather(
+                    *(
+                        self.workspace_line(backend)
+                        for backend in list(self.backends.values())
+                    )
+                )
+                keepalive = asyncio.create_task(self.maintain_backends())
                 try:
                     yield
                 finally:
-                    for task in keepalives:
-                        task.cancel()
-            await asyncio.gather(
-                *(backend.close() for backend in self.backends.values())
-            )
+                    keepalive.cancel()
+                    await asyncio.gather(keepalive, return_exceptions=True)
+            finally:
+                if self.lifecycle:
+                    await self.lifecycle.close()
+                await asyncio.gather(
+                    *(backend.close() for backend in list(self.backends.values()))
+                )
+
+    async def maintain_backends(self):
+        while True:
+            await asyncio.sleep(60)
+
+            async def ping(backend):
+                if backend.unavailable_reason:
+                    return
+                try:
+                    await backend.control("ping")
+                except BackendError as exc:
+                    logger.warning("后端 %s 保活失败：%s", backend.config.slug, exc)
+
+            await asyncio.gather(*(ping(b) for b in list(self.backends.values())))
 
     async def list_tools(self) -> list[Tool]:
         default = self.config.default_slug
         async with self.catalog_lock:
-            if self.catalog_source == default:
-                return list(self.catalog.values())
-            candidates = (
-                [default]
-                if self.catalog
-                else [default, *(slug for slug in self.backends if slug != default)]
-            )
-            for slug in candidates:
-                try:
-                    tools = await self.backends[slug].tools()
-                    if not tools:
-                        raise BackendError("后端工具清单为空")
-                except BackendError as exc:
-                    logger.warning("无法读取后端 %s 的工具清单：%s", slug, exc)
-                else:
-                    self.catalog = {tool.name: tool for tool in tools}
-                    self.catalog_source = slug
-                    break
-            return list(self.catalog.values())
+            if not self.catalog or (self.catalog_source not in {default, "persisted"}):
+                candidates = [
+                    slug for slug in (default, *self.backends) if slug in self.backends
+                ]
+                for slug in dict.fromkeys(candidates):
+                    backend = self.backends[slug]
+                    if backend.unavailable_reason:
+                        continue
+                    try:
+                        tools = await backend.tools()
+                        if not tools:
+                            raise BackendError("后端工具清单为空")
+                    except BackendError as exc:
+                        logger.warning("无法读取后端 %s 的工具清单：%s", slug, exc)
+                    else:
+                        self.catalog = {tool.name: tool for tool in tools}
+                        self.catalog_source = slug
+                        if self.lifecycle:
+                            atomic_json(
+                                self.config.lifecycle.state_dir / "tools.json",
+                                [tool.model_dump(exclude_none=True) for tool in tools],
+                            )
+                        break
+            tools = list(self.catalog.values())
+            if self.lifecycle:
+                if not tools:
+                    tools = [
+                        Tool(
+                            name=name, inputSchema={"type": "object", "properties": {}}
+                        )
+                        for name in ("ping", "guide", "list_knowledge_bases")
+                    ]
+                tools.extend(management_tools())
+            return tools
 
     async def workspace_line(self, backend: Backend) -> str:
         slug = backend.config.slug
         description = backend.config.description
         label = f"- **{description}** (`{slug}`)" if description else f"- `{slug}`"
         try:
+            if backend.unavailable_reason:
+                raise BackendError(backend.unavailable_reason)
             matches, _ = await backend.check_workspace()
             if matches:
                 return label
@@ -118,8 +175,23 @@ class Router(FastMCP):
         return f"{label} — 不可用（{reason}）"
 
     async def workspace_list(self) -> str:
+        if self.lifecycle:
+            entries = await self.lifecycle.listing()
+            return (
+                "\n".join(
+                    f"- **{item['description']}** (`{item['slug']}`) — "
+                    + (
+                        "运行中"
+                        if item["available"]
+                        else f"不可用（{item['status']}：{item['reason']}）"
+                    )
+                    + f" — {item['url']}"
+                    for item in entries
+                )
+                or "暂无实例。用 add_instance 新增实例。"
+            )
         lines = await asyncio.gather(
-            *(self.workspace_line(backend) for backend in self.backends.values())
+            *(self.workspace_line(backend) for backend in list(self.backends.values()))
         )
         return "\n".join(lines)
 
@@ -131,20 +203,31 @@ class Router(FastMCP):
                 if separator:
                     return prefix.strip()
                 logger.warning("默认后端 guide 缺少可用工作空间标题，使用代理说明")
-            except BackendError as exc:
+            except (BackendError, KeyError) as exc:
                 logger.warning("无法获取默认后端 guide：%s", exc)
             return "先从列表选择一个可用工作空间。用 `search` 查找文档，或用 `read` 读取已知路径。"
 
         intro, workspaces = await asyncio.gather(
             upstream_intro(), self.workspace_list()
         )
+        management = (
+            "用 list_instances 查看状态；add_instance(slug, description) 新增或恢复；"
+            "start_instance / stop_instance / remove_instance(slug) 管理实例。停止和移除始终保留数据。"
+            if self.lifecycle
+            else "新增实例请编辑代理配置，工作空间名称请在对应实例中管理。"
+        )
         return (
             f"{intro}\n\n{GUIDE_HEADING}\n\n{workspaces}\n\n"
             "调用业务工具时，将所选 slug 传给 `knowledge_base`。"
-            "新增实例请编辑代理配置，工作空间名称请在对应实例中管理。"
+            f"{management}"
         )
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
+        if self.lifecycle and name in MANAGEMENT_NAMES:
+            try:
+                return text_result(await self.lifecycle.call(name, arguments))
+            except (LifecycleError, OSError) as exc:
+                return text_result(str(exc), error=True)
         if name == "ping":
             return text_result("pong")
         if name == "list_knowledge_bases":
@@ -153,7 +236,9 @@ class Router(FastMCP):
             return text_result(await self.guide())
         if name in {"create_knowledge_base", "update_knowledge_base"}:
             return text_result(
-                "新增实例请编辑代理配置。工作空间名称和说明请在对应实例中管理。"
+                "请用 add_instance(slug, description) 新增实例；用 list_instances 查看管理状态。"
+                if self.lifecycle
+                else "新增实例请编辑代理配置。工作空间名称和说明请在对应实例中管理。"
             )
 
         tool = self.catalog.get(name)
@@ -176,6 +261,11 @@ class Router(FastMCP):
                 error=True,
             )
 
+        if self.backends[slug].unavailable_reason:
+            return text_result(
+                f"实例 `{slug}` 不可用：{self.backends[slug].unavailable_reason}",
+                error=True,
+            )
         request = self.get_context().request_context.request
         if not isinstance(request, Request):
             raise RuntimeError("Missing Streamable HTTP request context")

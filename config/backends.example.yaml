@@ -6,16 +6,17 @@ proxy:
   host: 127.0.0.1
   port: 3100
   # Agent 未指定 knowledge_base 时使用的默认实例
-  default_slug: ai-danmaku
+  default_slug: detective
 
+# 生命周期模式首次启动用本配置识别种子容器，此后以 data/control 的记录为准。
+# 新增实例用 MCP add_instance，无需改 YAML 或重启。
 backends:
-  ai-danmaku:
+  detective:
     url: http://127.0.0.1:3000/mcp
-    description: AI智能弹幕
+    description: 现有实例 detective
   tianhe:
     url: http://127.0.0.1:3001/mcp
-    description: 天河AI小程序
-  # 新增项目：照上面格式加一行即可，Agent 连接器不用改。
-  # project-x:
-  #   url: http://127.0.0.1:3002/mcp
-  #   description: 项目X
+    description: 天河 AI 小程序
+  ai-danmaku:
+    url: http://127.0.0.1:3002/mcp
+    description: AI 智能弹幕

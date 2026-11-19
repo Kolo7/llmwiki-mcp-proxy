@@ -96,6 +96,7 @@ class Backend:
         self.session_lock = asyncio.Lock()
         self.workspace_lock = asyncio.Lock()
         self.pending_ids: dict[str, asyncio.Event] = {}
+        self.unavailable_reason: str | None = None
 
     async def initialize(self, expired: Session | None = None) -> Session:
         async with self.session_lock:
@@ -146,6 +147,8 @@ class Backend:
         *,
         routed: bool = False,
     ) -> AsyncIterator[tuple[httpx.Response, Session]]:
+        if routed and self.unavailable_reason:
+            raise BackendError(self.unavailable_reason)
         expired = None
         for attempt in range(2):
             session = await self.initialize(expired)

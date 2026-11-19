@@ -1,148 +1,124 @@
 # llmwiki-mcp-proxy
 
-将多个本地 llmwiki 工作空间接入同一个 MCP 连接器。Agent 连接 `http://127.0.0.1:3100/mcp`，先调用 `guide` 或 `list_knowledge_bases` 发现工作空间，再将选定的 slug 传给 `read`、`search`、`create` 等工具的 `knowledge_base` 参数。
+通过一个 MCP 连接器路由并管理一组本机 llmwiki 实例。Agent 始终连接 **`http://127.0.0.1:3100/mcp`**。原来的 `read`、`search`、`create`、`edit` 等工具名和参数保持不变；新增五个实例管理工具。
 
-## 接入已有实例
+## 当前三实例环境：升级并接管
 
-需要 Python 3.11 及以上和 uv。在仓库根目录运行以下命令。 [uv 文档](https://docs.astral.sh/uv/)
-
-```bash
-cp config/backends.example.yaml config/backends.yaml
-# 将配置里的 slug 和 URL 改成现有实例的实际值。
-uv run --locked --no-dev llmwiki-mcp-proxy
-```
-
-可用 `--config /path/to/backends.yaml` 或环境变量 `LLMWIKI_PROXY_CONFIG` 指定配置路径。使用 `.env` 时，复制 `.env.example` 并在启动前执行 `source .env`。
-
-```yaml
-proxy:
-  host: 127.0.0.1
-  port: 3100
-  default_slug: ai-danmaku
-
-backends:
-  ai-danmaku:
-    url: http://127.0.0.1:3000/mcp
-    description: AI 智能弹幕
-  tianhe:
-    url: http://127.0.0.1:3001/mcp
-    description: 天河 AI 小程序
-```
-
-- `host` 和 `port` 可省略，默认值如上。监听地址固定为 `127.0.0.1`。后端 URL 支持 `127.0.0.1` 或 `localhost`。
-- `default_slug` 必须是已配置的 slug。业务调用省略 `knowledge_base` 时使用它。显式提供未知或空的 slug 会返回错误。
-- 每个 slug 必须与对应实例 `list_knowledge_bases` 报告的 slug 一致。只允许 ASCII 小写字母、数字、连字符。纯数字的 YAML 键和 `default_slug` 值需要加引号。中文项目名可写在 `description`。
-- 新增项目时，启动独立 llmwiki 实例，添加一个后端映射，然后重启代理。Agent 连接地址继续使用原来的 `/mcp`。
-
-## 用 Compose 启动三实例 + 代理
-
-需要 Docker Compose 和本机已构建的 `llmwiki:local` 镜像。若镜像缺失，从 llmwiki 源码根目录运行 `docker build -f docker/local/Dockerfile -t llmwiki:local .`。可设置 `LLMWIKI_IMAGE` 使用其他本地镜像标签。
-
-先准备代理配置（含本机实际的 slug 与端口），再一键拉起全部服务：
+在**仓库根目录**执行一次：
 
 ```bash
-cp config/backends.example.yaml config/backends.yaml   # 已存在则跳过
-# 按实际实例修改 config/backends.yaml 的 slug 与端口
-docker compose up -d --build --wait
+cd ~/Documents/src/llmwiki-mcp-proxy
+docker compose up -d --build --no-deps --wait proxy
+docker compose logs --tail=40 proxy
 ```
 
-Compose 纳管四个服务：三个 llmwiki 实例 `detective`、`tianhe`、`ai-danmaku`（分别发布在 `127.0.0.1:3000/3001/3002`）+ 代理（监听 `127.0.0.1:3100`）。三个实例复用本机已初始化好的数据目录（默认路径见 compose 里的 `LLMWIKI_DATA_*`，可用环境变量覆盖），因此各自的工作空间名与 wiki 内容保持不变。
+这只重建代理，保留正在运行的 `llmwiki` / `llmwiki-tianhe` / `llmwiki-aidanmaku`，不重建原实例、不改原数据路径。首次启动从 `config/backends.yaml` 的回环端口识别并接管三个实例，以后以持久化的实例记录为准。已有的 `detective` / `tianhe` / `ai-danmaku` 标识保持不变。
 
-**注意**：local 模式在容器内以 `WORKSPACE_PATH=/workspace` 初始化工作空间（`api/main.py` 用 `workspace.name` 作为初始 name），因此**新实例首次启动时的初始 slug 恒为 `workspace`**，与宿主机数据目录名无关。新增实例后需先用 MCP `update_knowledge_base` 把它改成目标 ASCII slug，且必须与 `config/backends.yaml` 中的键一致，再重启代理。
+连接器地址无需改动。旧会话在代理升级时失效，客户端通常会自动重连；若客户端缓存了工具列表，刷新工具或重连一次即可看到新增工具。**日后的扩缩容和启停不需要重启代理或连接器。**
 
-代理容器用 `network_mode: host` 访问上面三个回环端口。Linux 可直接使用，OrbStack 已实测通过，Docker Desktop 4.34 及以上需在设置中启用 host networking。若你的环境不支持 host 网络，可只启动后端（`docker compose up -d detective tianhe ai-danmaku`），再用「接入已有实例」一节在本机进程里跑代理。原版镜像的 Next.js 在容器内监听 `0.0.0.0:3000`，但宿主机发布仍严格限定在 `127.0.0.1`。[Docker host 网络文档](https://docs.docker.com/engine/network/drivers/host/)
+## 通过对话管理实例
 
-端口由 `LLMWIKI_FIRST_PORT`、`LLMWIKI_SECOND_PORT`、`LLMWIKI_THIRD_PORT` 控制；代理配置可用 `LLMWIKI_PROXY_COMPOSE_CONFIG` 指定（需与端口匹配）。用 `docker compose logs -f proxy` 查看会话与路由错误，用 `docker compose down` 停止服务（数据目录保留）。
+可以直接对 Agent 说：
 
-## 扩展新实例（加一个工作空间）
+- “列出 llmwiki 实例及其状态。”
+- “新增实例 `project-x`，描述为‘项目 X 研究资料’。”
+- “停止 `project-x`；确认 `tianhe` 仍能读取。”
+- “重新启动 `project-x`，读取它原来的页面。”
+- “移除 `project-x`，保留资料。”
+- “重新新增 `project-x`，恢复之前的资料。”
 
-以新增 `project-x`（slug `project-x`、端口 `3003`、数据目录 `llmwiki-data-project-x`）为例。共四处改动，最后重启代理即可；**Agent 的连接器地址不变**（仍是 `127.0.0.1:3100/mcp`）。
+对应的 MCP 工具如下（参数是工具调用 JSON，不是终端命令）：
 
-1. **建数据目录**（沿用现有 `$BASE` 位置）：
+| 工具 | 参数示例 | 行为 |
+|---|---|---|
+| `list_instances` | `{}` | 返回 slug、描述、实际状态、available、地址、数据路径、故障原因 |
+| `add_instance` | `{"slug":"project-x","description":"项目 X"}` | 自动分配端口、数据目录，启动并初始化工作空间，验证可用后返回；同名已移除实例恢复原数据 |
+| `start_instance` | `{"slug":"project-x"}` | 启动已有实例并等待 MCP 就绪；已运行时明确反馈 |
+| `stop_instance` | `{"slug":"project-x"}` | 停止该实例；保留路由条目并标注不可用、保留全部数据；可重复调用 |
+| `remove_instance` | `{"slug":"project-x"}` | 先停止、再删除容器和路由；始终保留数据；重复移除明确反馈无需再次操作 |
 
-   ```bash
-   BASE=/Users/kuangyue/WorkBuddy/2026-11-18-17-46-21
-   mkdir -p "$BASE/llmwiki-data-project-x"
-   ```
+`list_knowledge_bases`、`guide` 同步显示动态实例列表。停止的实例仍在列表中并注明不可用；移除的实例从列表消失。业务请求继续使用原来的 `knowledge_base` 参数：
 
-2. **改 `docker-compose.yml`**：照 `tianhe` 那段复制一个 service，改四处——服务名、容器名、端口、数据卷；并在 `proxy.depends_on` 里补上新服务：
+```json
+{"knowledge_base":"project-x","path":"/wiki/overview.md"}
+```
 
-   ```yaml
-     project-x:
-       <<: *llmwiki
-       container_name: llmwiki-project-x
-       ports: ["127.0.0.1:3003:3000"]
-       volumes:
-         - ${LLMWIKI_DATA_PROJECT_X:-/Users/kuangyue/WorkBuddy/2026-11-18-17-46-21/llmwiki-data-project-x}:/workspace
-   ```
-   ```yaml
-       depends_on:
-         detective: {condition: service_healthy}
-         tianhe: {condition: service_healthy}
-         ai-danmaku: {condition: service_healthy}
-         project-x: {condition: service_healthy}   # 新增
-   ```
+新增实例只有 `slug` 和 `description` 两个必填参数。slug 限 1–63 个 ASCII 小写字母、数字、连字符，禁止中文、路径和大写；中文名称放描述。重复新增一个尚未移除的 slug 会被明确拒绝，不会覆盖数据。新增失败会保留记录及数据，修复原因后用 `start_instance` 重试，或用 `remove_instance` 移除。
 
-3. **改 `config/backends.yaml`**：在 `backends` 下加一个映射（slug 与第 5 步要改成的目标名一致）：
+`create_knowledge_base` / `update_knowledge_base` 的原签名保留，继续返回管理说明。它们不会改动实例标识；真正新增实例请用 `add_instance`，避免破坏 local 模式的路由。
 
-   ```yaml
-     project-x:
-       url: http://127.0.0.1:3003/mcp
-       description: 项目X
-   ```
+## 数据、安全与恢复
 
-4. **拉起新实例**并等它 healthy：
+- 原有三个实例的数据目录从 Docker 的实际 `/workspace` 挂载读取并原样保留。接管只使用 Docker 查询和 llmwiki MCP 接口，不直接读写 SQLite，不改 llmwiki 源码。
+- 默认新增数据位于 `<仓库>/data/instances/<slug>`；控制台记录和工具缓存位于 `<仓库>/data/control/`。这些运行时文件不提交 Git。**备份时必须同时备份控制台记录和实例目录**，原有实例的数据还需按原路径备份。
+- `stop_instance` 不删容器或数据；`remove_instance` 删除已停止容器、保留目录和恢复记录。同名重建复用原目录和镜像，不重写已有 wiki；端口可能重新分配，以列表为准。没有自动或 MCP 彻底清除数据功能，避免误删。
+- 启动、停止、移除意图先原子落盘；代理重启后恢复未完成动作。所有实例均停止或移除时，管理工具和缓存的原路由工具仍可发现。代理本身重启不会停止健康实例。
+- 镜像固定为首次接管实例的实际 image ID；新增不拉取镜像，不随 `llmwiki:local` 标签漂移。恢复实例使用该实例原来的 image ID。请保留这些镜像。
+- 实例发布端口强制为 `127.0.0.1:<port>:3000`；代理仍监听 `127.0.0.1:3100`。新增端口从 3003 起自动避开已登记端口、Docker 发布端口和本机占用；Docker 报竞争冲突时自动换端口重试。
+- 控制台通过**本机 Unix socket** 调用 Docker Engine，不启用 TCP Docker API。Compose 中代理以 root 访问该 socket；它拥有管理 Docker 的权限，因此请仅用于这里的本地单人环境。没有新增 Web 或公网管理入口。镜像内部 Next.js 仍可能监听容器的 `0.0.0.0`，宿主机发布始终仅回环。
+- 配置的默认 slug 保持不变。如果停止或移除默认实例，省略 `knowledge_base` 的请求会明确失败；请显式选择可用实例，防止请求意外落到另一个项目。
 
-   ```bash
-   docker compose up -d --wait project-x
-   ```
+实例记录初始化后，不再通过编辑 `backends.yaml` 管理增删，也不要删除 `data/control` 来“刷新”列表。代理使用文件锁防止两个控制台同时管理同一份状态。遇到异常先看 `list_instances.reason` 和 `docker compose logs proxy`，然后重试对应管理动作。
 
-5. **改新实例的 slug**（关键，漏了这一步代理会因 slug 不匹配而拒绝）：新实例初始 slug 是 `workspace`，用 MCP `update_knowledge_base` 改成 ASCII 目标名：
+## Compose 与本机运行
 
-   ```bash
-   .venv/bin/python - <<'PY'
-   import asyncio, httpx
-   from llmwiki_mcp_proxy.backend import Backend, tool_text
-   from llmwiki_mcp_proxy.config import BackendConfig
-   async def main():
-       async with httpx.AsyncClient(headers={"Accept":"application/json, text/event-stream"},timeout=20,trust_env=False) as c:
-           be=Backend(BackendConfig("workspace","http://127.0.0.1:3003/mcp"),c)
-           r,_=await be.control("tools/call",{"name":"update_knowledge_base","arguments":{"knowledge_base":"workspace","name":"project-x"}})
-           print(tool_text(r)[:120]); await be.close()
-   asyncio.run(main())
-   PY
-   ```
+需要 Docker、本机已有的兼容 `llmwiki:local` 镜像，以及支持 host networking 的运行环境。本机 OrbStack 已验证；Docker Desktop 需启用 host networking。只在缺少镜像时，从 llmwiki 源码目录构建 `docker build -f docker/local/Dockerfile -t llmwiki:local .`，不需要修改源码。
 
-6. **重启代理**加载新配置（`backends.yaml` 是只读挂载，改后必须重建容器）：
+`docker-compose.yml` 中三个原实例放在 **bootstrap profile**，仅用于初次准备，不作为代理依赖。这避免重启代理时又把已停止或已移除的实例启动。已有当前三个实例时**跳过 bootstrap**，使用前面的升级命令即可。
 
-   ```bash
-   docker compose up -d --force-recreate proxy
-   ```
+从新环境准备种子实例时：
 
-7. **验证**：`list_knowledge_bases` 应列出新 slug；`read` 传 `knowledge_base=project-x` 应返回该实例内容。照「WorkBuddy 验收」一节跑一遍即可，连接器无需改动。
+```bash
+cp config/backends.example.yaml config/backends.yaml  # 已存在则跳过
+# 配置里的 slug 必须与种子实例真实 slug 一致；端口默认分别为 3000/3001/3002。
+# 用 LLMWIKI_DATA_DETECTIVE / LLMWIKI_DATA_TIANHE / LLMWIKI_DATA_AIDANMAKU
+# 指向已初始化的数据目录，再运行：
+docker compose --profile bootstrap up -d --wait detective tianhe ai-danmaku
+docker compose up -d --build --wait proxy
+```
 
-几点提醒：
-- slug 必须 ASCII 小写字母/数字/连字符，**不要中文**（中文 slug 会搞崩 llmwiki Web 路由）；中文名写 `description`。
-- 端口只绑 `127.0.0.1`，别引入公网暴露面。`default_slug` 仍指向任一在线实例即可。
-- 停掉一个实例：代理会把它标注"不可用"，其他实例照常服务，详见验收第 4 条。彻底移除：删 compose 里的 service 和 backends.yaml 里的映射，再 `docker compose up -d --force-recreate proxy`（数据目录保留）。
+种子配置不是“空目录自动初始化”流程：原版 local 模式新目录的工作空间 slug 是 `workspace`。种子需要预先有匹配的 ASCII slug。控制台接管后新增的所有实例则自动完成初始化和改名，无需人工干预。
 
-## WorkBuddy 验收
+Compose 命令从仓库根目录运行；默认新增数据路径根据 `$PWD` 生成。需要其他位置时，在启动前设置绝对路径 `LLMWIKI_INSTANCE_DATA_ROOT=/absolute/path/instances`，它会同时用于 Docker 挂载和代理的数据路径映射。首次登记后不要直接移动这些目录。
 
-把 WorkBuddy 现有 llmwiki 连接器设置为 `{"type":"http","url":"http://127.0.0.1:3100/mcp"}`，然后重启连接器。使用现有实例时，先直连调用 `list_knowledge_bases` 确认 slug，再写入代理配置。
+不支持 host networking 时，可在宿主机运行代理（Python 3.11+ 和 uv）：
 
-1. 调用 `ping`，预期返回 `pong`。检查连接器工具列表，`guide`、`read`、`search`、`create`、`edit`、`lint` 等沿用后端的名字和参数定义。
-2. 调用 `list_knowledge_bases` 和 `guide`，确认列表包含配置里的所有 slug。
-3. 分别以 `ai-danmaku` 和 `tianhe` 调用 `read`，两次均传入 `path=/wiki/overview.md`。Compose 初始页面正文会分别显示对应项目名。再读取一个较大的文档，核对尾部内容。
-4. Compose 环境执行 `docker compose stop tianhe`。列表应标注 `tianhe` 不可用，`ai-danmaku` 的读取应继续成功。执行 `docker compose start tianhe` 后重试，原连接器可以恢复访问。
-5. 新增第三个实例与配置项，重启代理后用相同的 WorkBuddy 连接器再次发现并读取工作空间。
+```bash
+export LLMWIKI_LIFECYCLE_STATE_DIR="$PWD/data/control"
+export LLMWIKI_LIFECYCLE_DATA_ROOT="$PWD/data/instances"
+# macOS 可沿用 /var/run/docker.sock；其他 context 需显式提供该 context 的 Unix socket。
+export LLMWIKI_DOCKER_SOCKET=/var/run/docker.sock
+uv run --locked --no-dev llmwiki-mcp-proxy --config config/backends.yaml
+```
 
-自动化测试使用临时回环端口，无需 llmwiki 进程或 Docker。运行 `uv run --locked pytest -q`。
+运行前先停止原代理以释放 3100 端口和状态目录锁。容器代理使用 `/managed-data` 映射；宿主机直接运行不应设置 `LLMWIKI_LIFECYCLE_LOCAL_DATA_ROOT`。`LLMWIKI_PROXY_CONFIG` 或 `--config` 可指定种子 YAML 路径。若完全不设置 `LLMWIKI_LIFECYCLE_STATE_DIR`，仍可按旧方式仅运行路由代理、接入已存在的回环后端。
 
-## 运行行为与限制
+接管后请通过 MCP 管理实例。`docker compose stop proxy` 只停止控制台，实例继续运行；重启用 `docker compose up -d --wait proxy`。动态创建的容器由控制台管理，**`docker compose down` 不会停止它们**。若需要释放全部资源，先通过 `list_instances` 找到所有运行实例并逐个调用 `stop_instance`，再停止代理。不要重新执行 bootstrap 来管理已接管实例。
 
-- 工具清单优先来自默认后端并缓存在进程内。默认后端首次读取失败时，可从其他在线实例获取。各实例应使用工具定义兼容的 llmwiki 版本。更新工具定义后重启代理。
-- 代理维护前端会话和各后端的独立会话。后端以 HTTP 404 表示会话失效时，代理重建会话并重试一次。连接中断或超时后由调用方判断是否重试，避免重复执行写操作。
-- 业务调用逐块转发上游 POST 返回的 JSON 或 SSE 响应，包含 POST 流里的进度事件。独立 GET 流的上游通知、SSE 断点续传及客户端能力回调不在当前支持范围内。后端读取超时为连续 120 秒无数据，llmwiki 自带的文档大小和分页限制继续生效。
-- 代理在建立后端会话及聚合发现时核对后端真实 slug。通过实例的管理界面改名后，同步更新代理配置并重启代理。`create_knowledge_base`、`update_knowledge_base` 在代理上返回管理说明。
+## 验证
 
-设计与验收基线见 [交接文档](docs/HANDOFF.md) 和 [llmwiki 实测记录](docs/llmwiki-internals.md)。
+无需 Docker 的自动化测试，使用真实临时回环 HTTP MCP 服务和隔离临时目录：
+
+```bash
+uv run --locked pytest -q
+```
+
+包含原路由回归、双 session、SSE 流、断线释放、实例扩展、停止隔离、启动恢复、移除保留数据、同名恢复、重名/非法 slug 拒绝、幂等、状态重启恢复、全部实例离线的工具发现、端口竞争和失败重试。
+
+可选真实 Docker 端到端验收（控制台运行后，从宿主机仓库根目录执行）：
+
+```bash
+uv run --locked python scripts/verify-instance-lifecycle.py
+```
+
+脚本只对两个新建的 `lifecycle-check-<随机值>-a/b` 实例写测试页面，验证停止隔离、恢复、移除及同名恢复；现有实例仅读取 overview 并比较摘要。最后移除测试实例，**按产品规则保留测试数据和恢复记录**。数据保留位置可以在脚本运行中的 `list_instances` 或 `data/control/instances.json` 中查看。
+
+## 路由行为与限制
+
+后端业务工具清单来自 llmwiki，管理工具只做追加，原工具名和参数 schema 不变。启用管理时缓存工具到控制台状态目录，便于所有实例离线后继续发现。变更 llmwiki 版本/工具定义需要独立迁移，不包含在本次功能中。
+
+代理维护独立的前后端 MCP 会话，上游会话 404 时重建并重试一次；写请求连接中断时不自动重试。JSON/SSE 逐块透传，上游连续 120 秒无数据会超时；独立 GET 流通知、SSE 续传和客户端能力回调仍不支持。实例启动默认最多等待 120 秒，管理工具调用方应给长操作约 180 秒超时；即使客户端断开，已开始的管理动作也会在后台完成。
+
+只管理本机 Docker local 模式、独立 `/workspace` bind mount 的实例，不接管远程实例、其他进程编排、内部多 workspace，也不提供镜像升级、数据彻底清除或独立管理网页。管理写动作串行执行，列表与其他实例的业务请求继续独立处理。正在停止的实例上已开始的请求可能失败，调用方应检查结果。
+
+需求权威规格见 [实例生命周期需求](docs/REQUIREMENTS-instance-lifecycle.md)。原路由背景见 [交接文档](docs/HANDOFF.md) 和 [llmwiki 内部事实](docs/llmwiki-internals.md)；它们的手工扩容说明已由本文的新流程取代。

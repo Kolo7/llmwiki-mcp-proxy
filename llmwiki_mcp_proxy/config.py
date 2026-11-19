@@ -1,3 +1,4 @@
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,11 +37,40 @@ class BackendConfig:
 
 
 @dataclass(frozen=True)
+class LifecycleConfig:
+    state_dir: Path
+    data_root: Path
+    local_data_root: Path
+    socket: str = "/var/run/docker.sock"
+    first_port: int = 3003
+    readiness_timeout: float = 120
+
+    @classmethod
+    def from_env(cls):
+        state = os.environ.get("LLMWIKI_LIFECYCLE_STATE_DIR")
+        if not state:
+            return None
+        root = Path(
+            os.environ.get("LLMWIKI_LIFECYCLE_DATA_ROOT", "data/instances")
+        ).resolve()
+        local = Path(
+            os.environ.get("LLMWIKI_LIFECYCLE_LOCAL_DATA_ROOT", str(root))
+        ).resolve()
+        return cls(
+            Path(state).resolve(),
+            root,
+            local,
+            os.environ.get("LLMWIKI_DOCKER_SOCKET", "/var/run/docker.sock"),
+        )
+
+
+@dataclass(frozen=True)
 class Config:
     host: str
     port: int
     default_slug: str
     backends: dict[str, BackendConfig]
+    lifecycle: LifecycleConfig | None = None
 
 
 def load_config(path: Path) -> Config:
@@ -81,7 +111,7 @@ def load_config(path: Path) -> Config:
     default_slug = proxy.get("default_slug")
     if not isinstance(default_slug, str) or default_slug not in entries:
         raise ConfigError("proxy.default_slug 必须是 backends 中已配置的 slug")
-    return Config(host, port, default_slug, entries)
+    return Config(host, port, default_slug, entries, LifecycleConfig.from_env())
 
 
 def valid_backend_url(url: str) -> bool:
