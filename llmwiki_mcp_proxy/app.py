@@ -17,6 +17,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .backend import ACCEPT, SESSION_HEADER, Backend, BackendError
 from .config import Config
+from .console import Console, ConsoleBoundary
 from .lifecycle import (
     Lifecycle,
     LifecycleError,
@@ -400,8 +401,12 @@ class StreamForwarder:
 
 
 def create_app(config: Config) -> ASGIApp:
+    if config.host != "127.0.0.1":
+        raise ValueError("管理入口必须仅绑定 127.0.0.1")
     router = Router(config)
     app = router.streamable_http_app()
+    if router.lifecycle:
+        app.router.routes.extend(Console(router.lifecycle).routes())
     sdk_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -410,4 +415,4 @@ def create_app(config: Config) -> ASGIApp:
             yield
 
     app.router.lifespan_context = lifespan
-    return StreamForwarder(app)
+    return ConsoleBoundary(StreamForwarder(app))

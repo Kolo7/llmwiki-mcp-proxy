@@ -56,6 +56,12 @@ services:
     network_mode: host
     # Engine socket is local only. Root is needed for its Unix socket permissions.
     user: "0:0"
+    healthcheck:
+      test: ["CMD", "/opt/proxy/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3100/console', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 30
     environment:
       LLMWIKI_LIFECYCLE_STATE_DIR: /app/state
       LLMWIKI_LIFECYCLE_DATA_ROOT: ${LLMWIKI_INSTANCE_DATA_ROOT:-${PWD}/data/instances}

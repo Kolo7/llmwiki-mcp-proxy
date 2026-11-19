@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>工作空间 · llmwiki</title>
+    <link rel="stylesheet" href="/console/assets/console.css" />
+    <script src="/console/assets/console.js" defer></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a href="/console" class="brand"
+        ><span class="brandmark">W</span> llmwiki <small>LOCAL</small></a
+      >
+      <div class="navlabel">管理控制台</div>
+      <a href="#workspaces" class="navitem active">▦　工作空间</a
+      ><a href="#history" class="navitem">◷　操作历史</a>
+      <div class="sidebottom">
+        <span class="localdot"></span> 仅本机访问<br />
+        <p>你的知识，各自生长。<br />所有资料保存在本机。</p>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <span class="eyebrow">本地知识库 / 管理控制台</span>
+          <h1>工作空间</h1>
+          <p class="subtitle">集中管理每一份知识，随时开始新的探索。</p>
+        </div>
+        <div class="headeractions">
+          <button id="import-button">导入备份</button
+          ><button id="create-button" class="primary">＋ 创建工作空间</button>
+        </div>
+      </header>
+      <div id="notice" role="status" aria-live="polite" hidden></div>
+      <section class="summary" aria-label="工作空间汇总">
+        <div><span>全部工作空间</span><strong id="total">—</strong></div>
+        <div><span>运行中</span><strong id="running">—</strong></div>
+        <div><span>已停止</span><strong id="stopped">—</strong></div>
+        <div><span>异常</span><strong id="error">—</strong></div>
+        <div class="resource">
+          <span>文档与附件 / 内容占用</span><strong id="resources">—</strong>
+        </div>
+      </section>
+      <section id="workspaces" class="workspace-section">
+        <div class="sectionhead">
+          <h2>我的工作空间 <span id="visible-count"></span></h2>
+          <div class="refresh-tools">
+            <span id="updated">等待同步</span><button id="refresh">刷新</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <input
+            type="search"
+            id="search"
+            placeholder="搜索 slug 或描述…"
+            aria-label="搜索工作空间"
+          /><select id="filter" aria-label="按状态筛选">
+            <option value="all">全部状态</option>
+            <option value="running">运行中</option>
+            <option value="stopped">已停止</option>
+            <option value="error">异常</option></select
+          ><select id="sort" aria-label="排序">
+            <option value="name">按名称排序</option>
+            <option value="status">按状态排序</option>
+            <option value="updated">最近更新优先</option></select
+          ><select id="view" aria-label="视图">
+            <option value="cards">卡片视图</option>
+            <option value="list">列表视图</option>
+          </select>
+        </div>
+        <div class="batchbar">
+          <label><input type="checkbox" id="select-all" /> 全选当前结果</label
+          ><span id="selected-count">已选 0 项</span
+          ><button id="batch-start" disabled>批量启动</button
+          ><button id="batch-stop" disabled>批量停止</button>
+        </div>
+        <div id="grid" class="grid" aria-live="polite">
+          <div class="empty">正在连接本机工作空间…</div>
+        </div>
+        <p class="data-note">
+          统计口径：文档与附件文件，不含隐藏索引、缓存和
+          SQLite。内容统计最多延迟 15 秒。
+        </p>
+      </section>
+      <section class="preferences">
+        <label
+          >自动刷新
+          <select id="interval">
+            <option value="5">每 5 秒</option>
+            <option value="15">每 15 秒</option>
+            <option value="30">每 30 秒</option>
+            <option value="0">关闭</option>
+          </select></label
+        ><label
+          >默认打开
+          <select id="default-space">
+            <option value="">选择工作空间</option>
+          </select></label
+        ><button id="open-default">打开默认工作空间</button
+        ><span>偏好保存在当前浏览器</span>
+      </section>
+      <section id="history" class="history">
+        <div class="sectionhead">
+          <h2>最近操作</h2>
+          <button id="clear-history">清空历史</button>
+        </div>
+        <div id="history-list">暂无操作记录</div>
+      </section>
+      <footer>
+        llmwiki · 本地工作空间管理 <span>文档编辑请在工作空间中进行</span>
+      </footer>
+    </main>
+    <dialog id="editor">
+      <form id="editor-form">
+        <div class="dialoghead">
+          <h2 id="dialog-title">创建工作空间</h2>
+          <button type="button" data-close="editor" aria-label="关闭">×</button>
+        </div>
+        <p id="dialog-help"></p>
+        <label
+          >slug
+          <input
+            id="slug"
+            name="slug"
+            required
+            maxlength="63"
+            pattern="[a-z0-9-]+"
+            autocomplete="off"
+            placeholder="例如 project-notes"
+        /></label>
+        <p id="slug-help" class="help">
+          仅限小写英文字母、数字和连字符。中文名称请写在描述中。
+        </p>
+        <label
+          >描述
+          <input
+            id="description"
+            name="description"
+            required
+            maxlength="1000"
+            placeholder="例如：项目研究资料" /></label
+        ><label id="notes-label" hidden
+          >备注
+          <textarea id="notes" rows="3" maxlength="5000"></textarea></label
+        ><label id="file-label" hidden
+          >备份文件
+          <input id="backup-file" type="file" accept=".zip,application/zip"
+        /></label>
+        <p id="form-error" class="form-error" role="alert"></p>
+        <div class="dialogfooter">
+          <button type="button" data-close="editor">取消</button
+          ><button type="submit" id="submit-editor" class="primary">
+            创建并启动
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="confirm">
+      <form id="confirm-form">
+        <div class="dialoghead">
+          <h2 id="confirm-title">确认删除工作空间</h2>
+          <button type="button" data-close="confirm" aria-label="关闭">
+            ×
+          </button>
+        </div>
+        <p id="confirm-text"></p>
+        <label id="confirm-label"
+          >输入 slug 确认 <input id="confirm-slug" autocomplete="off"
+        /></label>
+        <p id="confirm-error" class="form-error" role="alert"></p>
+        <div class="dialogfooter">
+          <button type="button" data-close="confirm">取消</button
+          ><button id="confirm-submit" class="danger" type="submit">
+            确认删除，保留数据
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="details">
+      <div class="dialoghead">
+        <h2 id="details-title">诊断与结果</h2>
+        <button data-close="details" aria-label="关闭">×</button>
+      </div>
+      <div id="details-body"></div>
+      <div class="dialogfooter"><button data-close="details">关闭</button></div>
+    </dialog>
+  </body>
+</html>

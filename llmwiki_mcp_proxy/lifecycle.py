@@ -13,6 +13,7 @@ import os
 import re
 import socket
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 from urllib.parse import urlsplit
@@ -104,6 +105,8 @@ class Instance:
     initializing: bool = False
     operation: str = ""
     error: str = ""
+    notes: str = ""
+    provisioning: dict | None = None
 
     @property
     def config(self):
@@ -141,14 +144,69 @@ class Lifecycle:
             },
         )
 
+    def history(self, action=None, slug="", result="", success=True):
+        path = self.settings.state_dir / "history.json"
+        entries = json.loads(path.read_text()) if path.exists() else []
+        if action:
+            entries.insert(
+                0,
+                {
+                    "time": datetime.now(timezone.utc).isoformat(),
+                    "action": action,
+                    "slug": slug,
+                    "success": success,
+                    "result": result,
+                },
+            )
+            atomic_json(path, entries[:300])
+        return entries
+
+    def local_path(self, record):
+        path = Path(record.data_path)
+        if path.is_relative_to(self.settings.data_root):
+            return self.settings.local_data_root / path.relative_to(
+                self.settings.data_root
+            )
+        return path
+
+    async def rollback_provision(self, record):
+        """Unpublish an interrupted NEW target; preserve its files in quarantine."""
+        journal = record.provisioning
+        info = await self.inspect(record)
+        if info:
+            if info["State"]["Running"]:
+                await self.docker.stop(record.container)
+            await self.docker.remove(record.container)
+        local = self.local_path(record)
+        if not journal.get("retain_existing") and local.exists():
+            failed = self.settings.local_data_root / ".console-failed" / uuid4().hex
+            failed.parent.mkdir(parents=True, exist_ok=True)
+            local.rename(failed)
+        self.router.backends.pop(record.slug, None)
+        previous = journal.get("previous")
+        if previous:
+            self.instances[record.slug] = Instance(**previous)
+        else:
+            self.instances.pop(record.slug, None)
+        self.save()
+        self.history(
+            "rollback",
+            record.slug,
+            "未完成的新建目标已撤回，原数据不变；生成文件保留在隔离目录",
+        )
+
     def publish(self, record):
         backend = self.router.backends.get(record.slug)
-        if backend is None or backend.config != record.config:
+        if backend is None or backend.config.url != record.config.url:
             backend = self.router.backends[record.slug] = Backend(
                 record.config, self.router.client
             )
+        else:
+            backend.config = record.config
         backend.unavailable_reason = (
-            "实例已停止，请调用 start_instance 恢复"
+            f"创建未完成，目标不可用：{record.error}"
+            if record.provisioning and record.error
+            else "实例已停止，请调用 start_instance 恢复"
             if record.desired == "stopped"
             else f"实例正在{record.operation}，请稍后重试"
             if record.operation
@@ -241,12 +299,31 @@ class Lifecycle:
                         "env": info["Config"]["Env"],
                     }
             self.save()
+        if hasattr(self.docker, "cleanup_helpers"):
+            try:
+                await self.docker.cleanup_helpers(self.owner)
+            except DockerError as exc:
+                logger.warning("辅助容器清理暂不可用：%s", exc)
+        # Recover unfinished console transactions before exposing any routes.
+        for record in list(self.instances.values()):
+            if record.provisioning:
+                try:
+                    await self.rollback_provision(record)
+                except (DockerError, LifecycleError, OSError) as exc:
+                    record.operation, record.error = (
+                        "",
+                        f"撤回未完成目标失败：{exc}；重启代理可重试",
+                    )
+                    self.save()
+                    logger.warning("实例 %s 撤回失败：%s", record.slug, exc)
         # YAML only seeds the first adoption. Tombstones stay out of discovery.
         self.router.backends.clear()
         for record in self.instances.values():
             if not record.removed:
                 self.publish(record)
         for record in self.instances.values():
+            if record.provisioning:
+                continue
             try:
                 if record.operation == "removing":
                     await self._remove(record)
@@ -284,7 +361,10 @@ class Lifecycle:
 
     async def status(self, record):
         state, available, reason = "error", False, record.error
+        backend = self.router.backends.get(record.slug)
         try:
+            if record.provisioning and record.error:
+                raise LifecycleError(record.error)
             info = await self.inspect(record)
             if record.operation:
                 state = {
@@ -300,10 +380,12 @@ class Lifecycle:
                 reason = "实例已停止，请调用 start_instance 恢复"
             elif record.desired == "stopped":
                 reason = "实例尚未完成停止，请重试 stop_instance"
-            elif self.router.backends[record.slug].unavailable_reason:
-                reason = self.router.backends[record.slug].unavailable_reason
+            elif not backend:
+                reason = "实例路由已移除"
+            elif backend.unavailable_reason:
+                reason = backend.unavailable_reason
             else:
-                matches, _ = await self.router.backends[record.slug].check_workspace()
+                matches, _ = await backend.check_workspace()
                 if not matches:
                     raise BackendError("工作空间 slug 与实例标识不一致")
                 state, available, reason = "running", True, ""
@@ -317,6 +399,8 @@ class Lifecycle:
             "url": record.config.url,
             "data_path": record.data_path,
             "reason": reason,
+            "notes": record.notes,
+            "web_url": f"http://127.0.0.1:{record.port}/wikis/{record.slug}",
         }
 
     async def listing(self):
@@ -600,6 +684,11 @@ class Lifecycle:
                 raise LifecycleError(
                     f"实例 `{slug}` 不存在或已移除，请先调用 add_instance"
                 )
+            elif record.provisioning:
+                if name == "remove_instance":
+                    await self.rollback_provision(record)
+                    return f"`{slug}` 未完成的目标已撤回，源数据和生成文件保留"
+                raise LifecycleError("目标事务未完成，请先移除撤回该目标，再重试创建")
             try:
                 action = {
                     "add_instance": self._start,
@@ -624,8 +713,18 @@ class Lifecycle:
             if arguments:
                 raise LifecycleError("list_instances 不需要参数")
             return json.dumps(await self.listing(), ensure_ascii=False, indent=2)
+
         # A frontend disconnect must not cancel a half-completed Docker mutation.
-        job = asyncio.create_task(self.mutate(name, arguments))
+        async def execute():
+            try:
+                result = await self.mutate(name, arguments)
+            except Exception as exc:
+                self.history(name, arguments.get("slug", ""), str(exc), False)
+                raise
+            self.history(name, arguments.get("slug", ""), result)
+            return result
+
+        job = asyncio.create_task(execute())
         self.jobs.add(job)
 
         def completed(task):

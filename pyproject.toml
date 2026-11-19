@@ -26,3 +26,6 @@ include = ["llmwiki_mcp_proxy*"]
 
 [dependency-groups]
 dev = ["pytest>=8,<10"]
+
+[tool.setuptools.package-data]
+llmwiki_mcp_proxy = ["static/*"]
